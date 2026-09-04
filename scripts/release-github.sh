@@ -40,7 +40,81 @@ def check_remote_tag_exists(project_root: Path, tag_name: str) -> bool:
     except Exception:
         return False
 
-def get_app_name(project_root: Path, explicit_name: str = None) -> str:
+def get_git_remote_repo(project_root: Path, remote_name: str = "origin") -> str:
+    """Extract owner/repo from a git remote URL."""
+    try:
+        res = subprocess.run(
+            ["git", "config", "--get", f"remote.{remote_name}.url"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            url = res.stdout.strip()
+            match = re.search(r'github\.com[:/]([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?$', url)
+            if match:
+                return match.group(1)
+    except Exception:
+        pass
+    return None
+
+def get_gh_default_repo(project_root: Path) -> str:
+    """Get the currently configured GitHub CLI default repository, if any."""
+    try:
+        res = subprocess.run(
+            ["gh", "repo", "set-default", "--view"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True
+        )
+        combined = (res.stdout + "\n" + res.stderr).strip()
+        if res.returncode == 0 and "No default remote repository" not in combined:
+            output = res.stdout.strip()
+            if "/" in output and not output.startswith("X "):
+                return output
+    except Exception:
+        pass
+    return None
+
+def ensure_gh_default_repo(project_root: Path, explicit_repo: str = None) -> str:
+    """Ensure GitHub CLI knows which default remote repository to use."""
+    if explicit_repo and explicit_repo.strip():
+        return explicit_repo.strip()
+
+    default_repo = get_gh_default_repo(project_root)
+    if default_repo:
+        return default_repo
+
+    # Attempt to auto-configure from origin remote
+    origin_repo = get_git_remote_repo(project_root, "origin")
+    if origin_repo:
+        set_res = subprocess.run(
+            ["gh", "repo", "set-default", origin_repo],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True
+        )
+        if set_res.returncode == 0:
+            print(f"ℹ️  Configured GitHub CLI default repository to '{origin_repo}'.")
+            return origin_repo
+
+    # If running interactively in a TTY, let user pick
+    if sys.stdin.isatty():
+        print("⚠️  No default remote repository set for GitHub CLI. Please select one:")
+        try:
+            interactive_res = subprocess.run(["gh", "repo", "set-default"], cwd=str(project_root))
+            if interactive_res.returncode == 0:
+                default_repo = get_gh_default_repo(project_root)
+                if default_repo:
+                    return default_repo
+        except Exception:
+            pass
+
+    print("❌ Error: No default remote repository has been set for GitHub CLI.", file=sys.stderr)
+    print("   Please run 'gh repo set-default' to select a default repository.", file=sys.stderr)
+    sys.exit(1)
+
+def get_app_name(project_root: Path, explicit_name: str = None, repo_slug: str = None) -> str:
     if explicit_name:
         return explicit_name
     for env_var in ("APP_NAME", "PROJECT_NAME"):
@@ -50,8 +124,11 @@ def get_app_name(project_root: Path, explicit_name: str = None) -> str:
 
     # Try gh repo view
     try:
+        cmd = ["gh", "repo", "view", "--json", "name", "-q", ".name"]
+        if repo_slug:
+            cmd.extend(["--repo", repo_slug])
         res = subprocess.run(
-            ["gh", "repo", "view", "--json", "name", "-q", ".name"],
+            cmd,
             cwd=str(project_root),
             capture_output=True,
             text=True
@@ -180,11 +257,14 @@ def detect_tag_name(project_root: Path, version_name: str, explicit_tag: str = N
 
     return f"v{version_name}"
 
-def get_latest_release(project_root: Path):
+def get_latest_release(project_root: Path, repo_slug: str = None):
     """Query GitHub CLI for the latest repository release."""
     try:
+        cmd = ["gh", "release", "list", "--json", "tagName,name,publishedAt,isLatest,isDraft,isPrerelease", "--limit", "5"]
+        if repo_slug:
+            cmd.extend(["--repo", repo_slug])
         res = subprocess.run(
-            ["gh", "release", "list", "--json", "tagName,name,publishedAt,isLatest,isDraft,isPrerelease", "--limit", "5"],
+            cmd,
             cwd=str(project_root),
             capture_output=True,
             text=True
@@ -219,6 +299,7 @@ def main():
                "  ./scripts/release-github.sh --task assembleNonRoot_gameRelease\n"
     )
     parser.add_argument("-n", "--name", dest="app_name", default=None, help="Application or release name (defaults to repository/project name)")
+    parser.add_argument("-r", "--repo", dest="repo", default=None, help="GitHub repository (OWNER/REPO format, defaults to auto-detected default)")
     parser.add_argument("-f", "--file", dest="version_file", default=None, help="Path to version file (defaults to version.properties or build.gradle[.kts])")
     parser.add_argument("-t", "--task", dest="gradle_task", default="assembleRelease", help="Gradle task to assemble APKs (default: assembleRelease)")
     parser.add_argument("--flavor", dest="flavor", default=None, help="Filter APKs by product flavor (e.g., nonRoot_game)")
@@ -253,8 +334,11 @@ def main():
         print("   Please run: gh auth login", file=sys.stderr)
         sys.exit(1)
 
-    # 3. Resolve app name and version
-    app_name = get_app_name(project_root, args.app_name)
+    # 3. Ensure GitHub CLI default repository is resolved
+    repo_slug = ensure_gh_default_repo(project_root, args.repo)
+
+    # 4. Resolve app name and version
+    app_name = get_app_name(project_root, args.app_name, repo_slug)
     version_file = find_version_file(project_root, args.version_file)
     if not version_file:
         print(f"❌ Error: Could not locate version.properties or build.gradle[.kts] in {project_root}", file=sys.stderr)
@@ -267,8 +351,8 @@ def main():
 
     build_number = get_build_number(args.custom_build_number)
 
-    # 4. Fetch latest GitHub release
-    latest_release_label, latest_tag = get_latest_release(project_root)
+    # 5. Fetch latest GitHub release
+    latest_release_label, latest_tag = get_latest_release(project_root, repo_slug)
 
     # Determine release tag
     include_build_number = args.include_build_number
@@ -284,6 +368,7 @@ def main():
     print("=========================================")
     print(f"🚀 {app_name} GitHub Release & APK Upload")
     print("=========================================")
+    print(f"Repository     : {repo_slug}")
     if latest_release_label:
         print(f"Latest Release : {latest_release_label}")
     else:
@@ -493,6 +578,7 @@ def main():
     release_cmd = [
         "gh", "release", "create", tag,
         *[str(apk) for apk in prepared_apks],
+        "--repo", repo_slug,
         "--title", default_title,
         "--notes", release_notes,
         "--generate-notes",
