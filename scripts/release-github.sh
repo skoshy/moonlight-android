@@ -219,7 +219,11 @@ def find_release_apks(project_root: Path, explicit_apk: str = None, flavor: str 
         # Must be in a release folder or named release
         if "release" not in p.parts and "release" not in p.name.lower():
             continue
-        if "-v" in p.name or "androidTest" in p.name or "unaligned" in p.name:
+        if "androidTest" in p.name or "unaligned" in p.name:
+            continue
+        # Ignore previously renamed/copied versioned release artifacts (e.g. *-v20.2.6.apk),
+        # but do not filter out valid ABI names like armeabi-v7a or arm64-v8a.
+        if re.search(r'-v(?!7a\b|8a\b)', p.name):
             continue
         if flavor and flavor.lower() not in str(p).lower():
             continue
