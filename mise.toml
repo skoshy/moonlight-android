@@ -26,7 +26,7 @@ description = "Build the release application APKs"
 run = "./gradlew assembleRelease"
 
 [tasks.release]
-description = "Build release APKs and create a GitHub Release with assets attached"
+description = "Build APKs (debug by default) and create a GitHub Release with assets attached"
 run = "./scripts/release-github.sh"
 
 [tasks.install]

@@ -20,6 +20,16 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 
+# ==============================================================================
+# Configuration Defaults
+# ==============================================================================
+# Easily configurable default build type ('debug' or 'release').
+# Can be overridden by:
+#   1. version.properties (e.g. defaultBuildType=debug or defaultBuildType=release)
+#   2. Environment variable: RELEASE_BUILD_TYPE
+#   3. CLI options: -b/--build-type <debug|release> or -t/--task <GradleTask>
+DEFAULT_BUILD_TYPE = os.environ.get("RELEASE_BUILD_TYPE", "debug").lower()
+
 def get_build_number(custom_build_number: str = None) -> str:
     if custom_build_number and custom_build_number.strip():
         return custom_build_number.strip()
@@ -197,12 +207,14 @@ def parse_version_info(target_file: Path):
     content = target_file.read_text(encoding="utf-8")
     name_match = re.search(r'(?m)^[ \t]*(?:baseVersionName|versionName|appVersionName|VERSION_NAME)[ \t]*[:=]?[ \t]*["\']?([^"\'\s\r\n]+)["\']?', content)
     code_match = re.search(r'(?m)^[ \t]*(?:appVersionCode|versionCode|VERSION_CODE)[ \t]*[:=]?[ \t]*(\d+)', content)
+    type_match = re.search(r'(?m)^[ \t]*(?:defaultBuildType|buildType|BUILD_TYPE)[ \t]*[:=]?[ \t]*["\']?([^"\'\s\r\n]+)["\']?', content)
 
     if not name_match or not code_match:
-        return None, None
-    return name_match.group(1), int(code_match.group(1))
+        return None, None, None
+    build_type = type_match.group(1).strip().lower() if type_match else None
+    return name_match.group(1), int(code_match.group(1)), build_type
 
-def find_release_apks(project_root: Path, explicit_apk: str = None, flavor: str = None) -> list:
+def find_apks(project_root: Path, explicit_apk: str = None, flavor: str = None, build_type: str = "debug") -> list:
     if explicit_apk:
         p = Path(explicit_apk)
         if not p.is_absolute():
@@ -212,12 +224,12 @@ def find_release_apks(project_root: Path, explicit_apk: str = None, flavor: str 
         print(f"❌ Error: Specified APK not found: {p}", file=sys.stderr)
         sys.exit(1)
 
-    # Search for built release APKs across standard and flavored output paths
+    # Search for built APKs across standard and flavored output paths
     candidates = []
     # 1. Recursive glob in build/outputs/apk
     for p in project_root.glob("**/build/outputs/apk/**/*.apk"):
-        # Must be in a release folder or named release
-        if "release" not in p.parts and "release" not in p.name.lower():
+        # Must match the requested build type (e.g. debug or release)
+        if build_type.lower() not in p.parts and build_type.lower() not in p.name.lower():
             continue
         if "androidTest" in p.name or "unaligned" in p.name:
             continue
@@ -300,12 +312,13 @@ def main():
                "  ./scripts/release-github.sh --yes\n"
                "  ./scripts/release-github.sh --draft\n"
                "  ./scripts/release-github.sh --flavor nonRoot_game\n"
-               "  ./scripts/release-github.sh --task assembleNonRoot_gameRelease\n"
+               "  ./scripts/release-github.sh --task assembleNonRoot_gameDebug\n"
     )
     parser.add_argument("-n", "--name", dest="app_name", default=None, help="Application or release name (defaults to repository/project name)")
     parser.add_argument("-r", "--repo", dest="repo", default=None, help="GitHub repository (OWNER/REPO format, defaults to auto-detected default)")
     parser.add_argument("-f", "--file", dest="version_file", default=None, help="Path to version file (defaults to version.properties or build.gradle[.kts])")
-    parser.add_argument("-t", "--task", dest="gradle_task", default="assembleRelease", help="Gradle task to assemble APKs (default: assembleRelease)")
+    parser.add_argument("-b", "--build-type", dest="build_type", choices=["debug", "release"], default=None, help=f"Build type to assemble: 'debug' or 'release' (default: {DEFAULT_BUILD_TYPE})")
+    parser.add_argument("-t", "--task", dest="gradle_task", default=None, help="Explicit Gradle task to assemble APKs (e.g., assembleDebug, assembleRelease)")
     parser.add_argument("--flavor", dest="flavor", default=None, help="Filter APKs by product flavor (e.g., nonRoot_game)")
     parser.add_argument("--apk", dest="apk_path", default=None, help="Explicit path to built APK file to upload")
     parser.add_argument("--tag", dest="explicit_tag", default=None, help="Explicit git release tag (e.g., v20.2.7 or 20.2.7)")
@@ -348,10 +361,45 @@ def main():
         print(f"❌ Error: Could not locate version.properties or build.gradle[.kts] in {project_root}", file=sys.stderr)
         sys.exit(1)
 
-    version_name, version_code = parse_version_info(version_file)
+    version_name, version_code, file_build_type = parse_version_info(version_file)
     if not version_name or version_code is None:
         print(f"❌ Error: Could not parse versionCode or versionName from {version_file}", file=sys.stderr)
         sys.exit(1)
+
+    # Determine default build type (script constant, version.properties, or env var)
+    configured_default = file_build_type if file_build_type in ("debug", "release") else DEFAULT_BUILD_TYPE
+    if configured_default not in ("debug", "release"):
+        configured_default = "debug"
+
+    # Resolve active build type and Gradle task
+    build_type = args.build_type
+    gradle_task = args.gradle_task
+
+    if not build_type and not gradle_task:
+        if not args.yes:
+            default_prompt = "[Debug/release]" if configured_default == "debug" else "[debug/Release]"
+            try:
+                choice = input(f"Assemble debug or release build? {default_prompt} (default: {configured_default}): ").strip().lower()
+                if not choice:
+                    build_type = configured_default
+                elif choice in ("d", "debug"):
+                    build_type = "debug"
+                elif choice in ("r", "release"):
+                    build_type = "release"
+                else:
+                    print(f"⚠️  Unrecognized input '{choice}'. Using default '{configured_default}'.")
+                    build_type = configured_default
+            except (KeyboardInterrupt, EOFError):
+                print("\nAborted.")
+                sys.exit(130)
+        else:
+            build_type = configured_default
+    elif gradle_task and not build_type:
+        build_type = "release" if "release" in gradle_task.lower() else "debug"
+
+    if not gradle_task:
+        flavor_part = args.flavor if args.flavor else ""
+        gradle_task = f"assemble{flavor_part}{build_type.capitalize()}"
 
     build_number = get_build_number(args.custom_build_number)
 
@@ -380,7 +428,8 @@ def main():
     print(f"Target Version : {version_name} (versionCode: {version_code})")
     print(f"Build Number   : {build_number}")
     print(f"Version Source : {version_file.relative_to(project_root)}")
-    print(f"Gradle Task    : {args.gradle_task}")
+    print(f"Build Type     : {build_type}")
+    print(f"Gradle Task    : {gradle_task}")
     if args.flavor:
         print(f"Target Flavor  : {args.flavor}")
     print("=========================================")
@@ -465,8 +514,8 @@ def main():
     else:
         print(f"⚠️  Warning: Current branch '{current_branch}' has no upstream remote configured.", file=sys.stderr)
 
-    # 6. Build Release APK(s)
-    print(f"\n📦 Building release APK(s) with Gradle ({args.gradle_task})...")
+    # 6. Build APK(s)
+    print(f"\n📦 Building {build_type} APK(s) with Gradle ({gradle_task})...")
     gradlew = project_root / "gradlew"
     if not gradlew.exists():
         print(f"❌ Error: Gradle wrapper not found at {gradlew}", file=sys.stderr)
@@ -476,7 +525,7 @@ def main():
     os.environ["BUILD_NUMBER"] = build_number
 
     # Execute via mise if available, else directly
-    build_cmd = [str(gradlew), args.gradle_task, f"-PbuildNumber={build_number}"]
+    build_cmd = [str(gradlew), gradle_task, f"-PbuildNumber={build_number}"]
     if shutil.which("mise"):
         build_cmd = ["mise", "exec", "--"] + build_cmd
 
@@ -487,26 +536,30 @@ def main():
 
     # Determine flavor filter from task if not explicitly given
     flavor = args.flavor
-    if not flavor and "assemble" in args.gradle_task and "Release" in args.gradle_task:
-        task_flavor = args.gradle_task.replace("assemble", "").replace("Release", "")
+    if not flavor and "assemble" in gradle_task:
+        task_flavor = re.sub(r'^assemble', '', gradle_task, flags=re.IGNORECASE)
+        task_flavor = re.sub(r'(Release|Debug)$', '', task_flavor, flags=re.IGNORECASE)
         if task_flavor:
             flavor = task_flavor
 
-    release_apks = find_release_apks(project_root, args.apk_path, flavor)
-    if not release_apks:
-        print("❌ Error: Could not find generated release APK(s).", file=sys.stderr)
+    built_apks = find_apks(project_root, args.apk_path, flavor, build_type)
+    if not built_apks:
+        print(f"❌ Error: Could not find generated {build_type} APK(s).", file=sys.stderr)
         sys.exit(1)
 
     # Prepare named release assets
     prepared_apks = []
     latest_built_version = version_name
-    print(f"\n📦 Found {len(release_apks)} release APK asset(s):")
-    for apk_source in release_apks:
+    print(f"\n📦 Found {len(built_apks)} {build_type} APK asset(s):")
+    for apk_source in built_apks:
         orig_name = apk_source.stem
+        # Warn if uploading an unsigned APK
+        if "unsigned" in orig_name.lower():
+            print(f"   ⚠️  Warning: {apk_source.name} is unsigned and cannot be installed directly on Android devices.", file=sys.stderr)
         # Clean up -unsigned suffix for naming if present
         clean_name = re.sub(r'(-unsigned|-aligned)$', '', orig_name)
 
-        if len(release_apks) == 1 and not any(abi in clean_name for abi in ["arm64", "armeabi", "x86"]):
+        if len(built_apks) == 1 and not any(abi in clean_name for abi in ["arm64", "armeabi", "x86"]):
             target_filename = f"{app_name}-v{version_name}.apk"
         else:
             # Preserve flavor/ABI descriptor from filename, but append version
@@ -570,6 +623,7 @@ def main():
     notes_parts.append(f"- **Version:** `{version_name}`")
     if latest_built_version and latest_built_version != version_name:
         notes_parts.append(f"- **Build Number:** `{latest_built_version}`")
+    notes_parts.append(f"- **Build Type:** `{build_type}`")
     notes_parts.append(f"- **Version Code:** `{version_code}`")
     notes_parts.append(f"- **Commit:** `{head_sha[:7]}`\n")
 
