@@ -590,6 +590,7 @@
     <string name="mouse_mode_track_pad_gaming">Track pad(Gaming/Long press to drag)</string>
     <string name="mouse_mode_disabled">Disabled</string>
     <string name="mouse_mode_absolute_touch_swapped">Absolute touch (left/right click swapped)</string>
+    <string name="mouse_mode_mixed">Mixed (Mouse: Absolute / Touch: Trackpad)</string>
     <string name="keyboard_layout_set_1">Profile 1</string>
     <string name="keyboard_layout_set_2">Profile 2</string>
     <string name="keyboard_layout_set_3">Profile 3</string>

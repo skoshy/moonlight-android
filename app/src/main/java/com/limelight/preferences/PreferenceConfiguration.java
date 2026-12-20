@@ -966,6 +966,7 @@ private static int getFramePacingValue(Context context) {
                 break;
             case 2: // Trackpad (natural)
             case 3: // Trackpad (gaming)
+            case 6: // Mixed (Mouse: Absolute / Touch: Trackpad)
                 config.enableMultiTouchScreen = false;
                 config.touchscreenTrackpad = true;
                 break;

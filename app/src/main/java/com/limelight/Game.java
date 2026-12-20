@@ -203,6 +203,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private int modifierFlags = 0;
     private boolean grabbedInput = true;
     private boolean cursorVisible = false;
+    private boolean isMixedMouseMode = false;
+    private boolean savedCursorVisibleBeforeMixed = false;
     private boolean isPanZoomMode = false;
     private boolean synthClickPending = false;
     private boolean pointerSwiping = false;
@@ -496,6 +498,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // allows proper touch splitting, which the OSC relies upon.
         View backgroundTouchView = findViewById(R.id.backgroundTouchView);
         backgroundTouchView.setOnTouchListener(this);
+        backgroundTouchView.setOnGenericMotionListener(this);
 
 
         panZoomHandler = new PanZoomHandler(
@@ -2791,7 +2794,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 return true;
             }
         }
-        else if ((deviceSources & InputDevice.SOURCE_CLASS_JOYSTICK) != 0 && controllerHandler.tryHandleTouchpadEvent(event)) {
+        else if ((deviceSources & InputDevice.SOURCE_CLASS_JOYSTICK) != 0 &&
+                !(isMixedMouseMode && eventSource == InputDevice.SOURCE_MOUSE) &&
+                controllerHandler.tryHandleTouchpadEvent(event)) {
             return true;
         }
         else if ((eventSource & InputDevice.SOURCE_CLASS_POINTER) != 0 ||
@@ -4190,6 +4195,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         String natural = getString(R.string.mouse_mode_track_pad_natural);
         String gaming = getString(R.string.mouse_mode_track_pad_gaming);
         String disabled = getString(R.string.mouse_mode_disabled);
+        String mixed = getString(R.string.mouse_mode_mixed);
 
         int naturalIndex = 2; //fallback natural mode for secondary screen
         for (int i = 0; i < mouseModes.length; i++) {
@@ -4203,7 +4209,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             if (savedMouseModeString != null &&
                     (savedMouseModeString.equals(natural) ||
                             savedMouseModeString.equals(gaming) ||
-                            savedMouseModeString.equals(disabled))) {
+                            savedMouseModeString.equals(disabled) ||
+                            savedMouseModeString.equals(mixed))) {
                 applyMouseMode(savedMouseModeIndex);
             } else {
                 applyMouseMode(naturalIndex);
@@ -4234,7 +4241,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         Set<String> allowedLabels = new HashSet<>(Arrays.asList(
                 getString(R.string.mouse_mode_track_pad_natural),
                 getString(R.string.mouse_mode_track_pad_gaming),
-                getString(R.string.mouse_mode_disabled)
+                getString(R.string.mouse_mode_disabled),
+                getString(R.string.mouse_mode_mixed)
         ));
 
         List<MouseModeOption> options = new ArrayList<>();
@@ -4303,6 +4311,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 break;
             case 2: // Trackpad (natural)
             case 3: // Trackpad (gaming)
+            case 6: // Mixed (Mouse: Absolute / Touch: Trackpad)
                 prefConfig.enableMultiTouchScreen = false;
                 prefConfig.touchscreenTrackpad = true;
                 break;
@@ -4324,6 +4333,27 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 touchContextMap[i] = new RelativeTouchContext(conn, i, REFERENCE_HORIZ_RES, REFERENCE_VERT_RES, streamContainer, prefConfig);
             } else {
                 touchContextMap[i] = new TrackpadContext(conn, i);
+            }
+        }
+
+        if (mode == 6) {
+            if (!isMixedMouseMode) {
+                savedCursorVisibleBeforeMixed = cursorVisible;
+                isMixedMouseMode = true;
+            }
+            cursorVisible = true;
+            if (grabbedInput && inputCaptureProvider != null) {
+                inputCaptureProvider.showCursor();
+            }
+        } else if (isMixedMouseMode) {
+            isMixedMouseMode = false;
+            cursorVisible = savedCursorVisibleBeforeMixed;
+            if (grabbedInput && inputCaptureProvider != null) {
+                if (cursorVisible) {
+                    inputCaptureProvider.showCursor();
+                } else {
+                    inputCaptureProvider.hideCursor();
+                }
             }
         }
 
