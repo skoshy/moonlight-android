@@ -2917,7 +2917,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, syntheticAction, 1, 2);
                             return true;
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && event.getClassification() == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
-                            if (eventAction == MotionEvent.ACTION_UP || eventAction == MotionEvent.ACTION_CANCEL) {
+                            if (eventAction != MotionEvent.ACTION_DOWN && eventAction != MotionEvent.ACTION_MOVE) {
                                 return true;
                             }
                             if (!pointerSwiping) {

@@ -221,4 +221,44 @@ public class GameTwoFingerSwipeScrollTest {
         verify(mockConn, never()).sendMouseButtonUp(anyByte());
         assertFalse("pointerSwiping should be reset after ACTION_UP", (boolean) getField(game, "pointerSwiping"));
     }
+
+    @Test
+    public void hoverEventsWithTwoFingerSwipeClassification_doNotStartSwipeOrCauseReverseScroll() throws Exception {
+        // Reproduces Samsung/Android sequence where ACTION_HOVER_EXIT and ACTION_HOVER_ENTER
+        // carry CLASSIFICATION_TWO_FINGER_SWIPE around a cancelled or completed swipe.
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_HOVER_EXIT, 246f, 617f, 1000L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        assertFalse("ACTION_HOVER_EXIT must not start pointerSwiping", (boolean) getField(game, "pointerSwiping"));
+
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_DOWN, 246f, 676f, 1001L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_CANCEL, 246f, 676f, 1003L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        assertFalse("pointerSwiping should be reset after ACTION_CANCEL", (boolean) getField(game, "pointerSwiping"));
+
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_HOVER_ENTER, 246f, 617f, 1004L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        assertFalse("ACTION_HOVER_ENTER must not re-enable pointerSwiping", (boolean) getField(game, "pointerSwiping"));
+
+        // Subsequent upward scroll (negative Y deltas) should only emit negative scroll deltas
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_HOVER_EXIT, 246f, 617f, 1130L, MotionEvent.CLASSIFICATION_NONE));
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_DOWN, 246f, 676f, 1131L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_MOVE, 246f, 636f, 1147L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_MOVE, 246f, 596f, 1163L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+        game.handleMotionEvent(mockView, mockSwipeEvent(
+                MotionEvent.ACTION_UP, 246f, 596f, 1179L, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE));
+
+        ArgumentCaptor<Short> scrollCaptor = ArgumentCaptor.forClass(Short.class);
+        verify(mockConn, atLeastOnce()).sendMouseHighResScroll(scrollCaptor.capture());
+
+        List<Short> scrolls = scrollCaptor.getAllValues();
+        for (short delta : scrolls) {
+            assertTrue("Expected only negative scroll deltas, but got: " + scrolls, delta < 0);
+        }
+        assertFalse("pointerSwiping should be false after swipe ends", (boolean) getField(game, "pointerSwiping"));
+    }
 }
