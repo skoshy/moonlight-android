@@ -2721,6 +2721,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             return handledStylusEvent;
         }
         else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            boolean hasStylusPointer = false;
+            for (int i = 0; i < event.getPointerCount(); i++) {
+                if (convertToolTypeToStylusToolType(event, i) != MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
+                    hasStylusPointer = true;
+                    break;
+                }
+            }
+            if (!hasStylusPointer) {
+                return false;
+            }
             // Cancel impacts all active pointers
             return conn.sendPenEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, MoonBridge.LI_TOOL_TYPE_UNKNOWN, (byte)0,
                     0, 0, 0, 0, 0,
@@ -2897,17 +2907,29 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         // Handle trackpad two finger swipes when pointer is not captured by synthesizing a trackpad movement
                         // Android emulates trackpad  two finger swipes as one finger swipe on the screen
                         int eventAction = event.getActionMasked();
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && event.getClassification() == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
-                            if (!pointerSwiping) {
-                                pointerSwiping = true;
-                                handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, MotionEvent.ACTION_POINTER_DOWN, 1, 2);
-                            }
-                            return handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, MotionEvent.ACTION_MOVE, 1, 2);
-                        } else if (pointerSwiping && eventAction == MotionEvent.ACTION_UP) {
+                        if (pointerSwiping && (eventAction == MotionEvent.ACTION_UP || eventAction == MotionEvent.ACTION_CANCEL)) {
                             pointerSwiping = false;
                             synthClickPending = false;
-                            handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, MotionEvent.ACTION_POINTER_UP, 1, 2);
+                            pendingDrag = false;
+                            int syntheticAction = (eventAction == MotionEvent.ACTION_CANCEL)
+                                    ? MotionEvent.ACTION_CANCEL
+                                    : MotionEvent.ACTION_POINTER_UP;
+                            handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, syntheticAction, 1, 2);
                             return true;
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && event.getClassification() == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
+                            if (eventAction == MotionEvent.ACTION_UP || eventAction == MotionEvent.ACTION_CANCEL) {
+                                return true;
+                            }
+                            if (!pointerSwiping) {
+                                pointerSwiping = true;
+                                synthClickPending = false;
+                                pendingDrag = false;
+                                handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, MotionEvent.ACTION_POINTER_DOWN, 1, 2);
+                                if (eventAction == MotionEvent.ACTION_DOWN) {
+                                    return true;
+                                }
+                            }
+                            return handleTouchInput(event, trackpadContextMap, false, prefConfig.trackpadSwapAxis, MotionEvent.ACTION_MOVE, 1, 2);
                         }
 
                         // Press & Hold / Double-Tap & Hold for Selection or Drag & Drop
@@ -3239,6 +3261,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             float[] normalizedCoords = getNormalizedCoordinates(streamContainer, eventX, eventY);
             eventX = (int)normalizedCoords[0];
             eventY = (int)normalizedCoords[1];
+        }
+
+        if (invertAxis) {
+            int tmp = eventX;
+            eventX = eventY;
+            eventY = tmp;
         }
 
         switch (eventAction)
